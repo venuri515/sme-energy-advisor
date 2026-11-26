@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import streamlit as st
 
-from cloud_client import call_lambda
+from cloud_client import call_lambda, upload_and_wait
 from app.forecasting.baseline import forecast_next_month
 from app.recommendations.rules import generate_suggestions
 from app.tariff_engine.calculator import calculate_bill
@@ -70,7 +70,7 @@ st.markdown(CSS, unsafe_allow_html=True)
 st.title("Is your electricity bill right?")
 st.caption("Check a Sri Lankan business bill against the official tariff, see its carbon cost, and find ways to save.")
 
-tab_check, tab_ask, tab_cloud = st.tabs(["Check a bill", "Ask the advisor", "Cloud data"])
+tab_check, tab_ask, tab_cloud, tab_upload = st.tabs(["Check a bill", "Ask the advisor", "Cloud data", "Upload bills"])
 
 with tab_check:
     left, right = st.columns([1, 1.3], gap="large")
@@ -171,11 +171,17 @@ with tab_cloud:
     col_url, col_biz = st.columns([1.4, 1], gap="large")
     cloud_url = col_url.text_input("Function URL", value=os.environ.get("SME_LAMBDA_URL", ""),
                                    placeholder="https://xxxxxxxx.lambda-url.ap-southeast-2.on.aws/")
-    slug = col_biz.selectbox("Business", list(BUSINESSES), format_func=BUSINESSES.get)
+    OTHER = "__other__"
+    picked = col_biz.selectbox("Business", list(BUSINESSES) + [OTHER],
+                               format_func=lambda k: "Another business..." if k == OTHER else BUSINESSES[k])
+    slug = (col_biz.text_input("Business id", placeholder="demo-cafe (name in lowercase, with hyphens)")
+            .strip().lower() if picked == OTHER else picked)
 
     if st.button("Load from AWS"):
         if not cloud_url.strip():
             st.warning("Paste your Function URL, or set SME_LAMBDA_URL before starting the app.")
+        elif not slug:
+            st.warning("Type the business id, for example demo-cafe.")
         else:
             try:
                 with st.spinner("Calling AWS Lambda..."):
@@ -208,3 +214,53 @@ with tab_cloud:
                                 f'Our calculation was LKR {b["our_calc_lkr"]:,.0f}; the bill said LKR {b["charged_lkr"]:,.0f}.</div>',
                                 unsafe_allow_html=True)
             st.caption(f"Data source: {bills[0].get('source', 'unknown')}")
+
+with tab_upload:
+    SAMPLE_CSV = (
+        "business,category,month,kwh,charged_lkr,source\n"
+        "Demo Cafe,general_purpose,2026-06,160,4820,synthetic\n"
+        "Demo Cafe,general_purpose,2026-07,175,5225,synthetic\n"
+        "Demo Cafe,general_purpose,2026-08,185,8260,synthetic\n"
+    )
+    st.caption("Send a CSV of bills to AWS. A Lambda function checks every row, calculates it against the tariff, "
+               "and stores the good rows in DynamoDB. Mark invented test data as `synthetic` in the source column.")
+    up_bucket = st.text_input("Uploads bucket", value=os.environ.get("SME_UPLOADS_BUCKET", ""),
+                              placeholder="sme-advisor-uploads-...")
+    st.download_button("Download a sample CSV", SAMPLE_CSV, file_name="sample_upload.csv", mime="text/csv")
+    csv_file = st.file_uploader("Choose a CSV file", type=["csv"])
+
+    if st.button("Send to AWS", disabled=csv_file is None):
+        if not up_bucket.strip():
+            st.warning("Enter the uploads bucket name, or set SME_UPLOADS_BUCKET before starting the app.")
+        elif csv_file.size > 1_000_000:
+            st.error("That file is over 1 MB, which is the limit.")
+        else:
+            try:
+                with st.spinner("Uploading, then waiting for the report..."):
+                    st.session_state["upload"] = upload_and_wait(up_bucket.strip(), csv_file.name, csv_file.getvalue())
+            except Exception as exc:  # show the real reason instead of a blank screen
+                st.session_state["upload"] = None
+                st.error(f"Upload failed: {exc}")
+
+    result = st.session_state.get("upload")
+    if result:
+        stored_name, report, waited = result
+        if report is None:
+            st.warning(f"No report after {waited:.0f} seconds. The file was uploaded as {stored_name}, so it may still be "
+                       "processing, or the processor may have failed. Check its logs and the alarm email.")
+        elif report.get("error"):
+            st.error(f"The file could not be processed: {report['error']}")
+        else:
+            with st.container(border=True):
+                u1, u2, u3, u4 = st.columns(4)
+                u1.metric("Rows read", report["rows_read"])
+                u2.metric("Stored", report["rows_written"])
+                u3.metric("Rejected", len(report["rows_rejected"]))
+                u4.metric("Report in", f"{waited:.1f} s")
+                if report["rows_rejected"]:
+                    st.markdown("**Rejected rows** (row 1 is the header)")
+                    st.dataframe(report["rows_rejected"], width="stretch", hide_index=True)
+                if report["not_calculated"]:
+                    st.info(f"{len(report['not_calculated'])} row(s) were stored without a calculated amount "
+                            "because no tariff is on file for that month.")
+            st.caption("Open the Cloud data tab, choose Another business, and type the name in lowercase with hyphens.")

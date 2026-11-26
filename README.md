@@ -1,5 +1,7 @@
 # SME Energy Advisor
 
+**Live demo:** https://d2jqnew80uxw9d.cloudfront.net (hosted on the AWS Free Tier, so it stays up only until about April 2027)
+
 Checks small-business electricity bills against Sri Lanka's official tariff, forecasts next month's usage, estimates carbon, and suggests savings. Built as a learning project, with a small serverless backend on AWS that is deployed from code.
 
 > **Data note:** the demo businesses and bills are **synthetic** (invented, and labelled `source=synthetic` in every record). No real customer data is included.
@@ -20,6 +22,9 @@ flowchart LR
     F --> L["Lambda function<br/>Python 3.12, 512 MB"]
     CF["CloudFormation stack<br/>deployed with sam deploy"] --> L
     L -->|"Query only"| D[("DynamoDB table")]
+    UP["S3 uploads bucket<br/>uploads/ and results/"] -->|"CSV created"| I["Lambda<br/>upload processor"]
+    I -->|"valid rows"| D
+    I -->|"report"| UP
     L --> G["CloudWatch Logs<br/>7-day retention"]
     G -->|"metric filter"| M["Custom metric<br/>HandledErrors"]
     M --> A["CloudWatch alarms"]
@@ -27,7 +32,7 @@ flowchart LR
     U -.-> B["Amazon Bedrock<br/>Nova 2 Lite"]
 ```
 
-Everything in the stack lives in one region, `ap-southeast-2` (Sydney). Bedrock is called in `us-east-1`. A private, versioned S3 bucket also exists; SAM uses it to upload code, and it was created by hand, so it is not in the template.
+Everything in the stack, including the uploads bucket, lives in one region, `ap-southeast-2` (Sydney). Bedrock is called in `us-east-1`. One more private bucket, created by hand, holds the files SAM uploads during a deploy; it is the only resource outside the template.
 
 ## Deploy it
 
@@ -52,7 +57,27 @@ python scripts/dynamo_demo.py seed
 python scripts/call_url.py $url lambda_tariff/business_event.json sme-agent
 ```
 
-The function URL and resource names are generated, and they change if the stack is rebuilt. Tear everything down with `aws cloudformation delete-stack --stack-name sme-advisor-stack`.
+The function URL and resource names are generated, and they change if the stack is rebuilt. Tear everything down with `aws cloudformation delete-stack --stack-name sme-advisor-stack`, after emptying the uploads bucket (`aws s3 rm s3://<uploads-bucket> --recursive`), because CloudFormation cannot delete a bucket that still holds files.
+
+## Upload your own bills
+
+Put a CSV in the uploads bucket and its bills appear in DynamoDB, ready for the function and the UI.
+
+```
+business,category,month,kwh,charged_lkr,source
+Demo Cafe,general_purpose,2026-06,160,4820,synthetic
+```
+
+- `category` is `general_purpose`, `industrial` or `hotel`. `month` looks like `2026-06`. `source` is optional (`real`, `synthetic` or `uploaded`, the default).
+- Each valid row is checked, calculated against the tariff in force for that month, and stored. Invalid rows are skipped and listed with the reason.
+- The report appears as `results/<file>.json` in the same bucket. Uploading the same file again is safe, because the same keys just replace the same items.
+- Limits: 1 MB and 1,000 rows per file. Files are deleted from S3 after 30 days (the bills stay in DynamoDB).
+
+```powershell
+$bucket = (aws cloudformation describe-stacks --stack-name sme-advisor-stack --query "Stacks[0].Outputs[?OutputKey=='UploadsBucketName'].OutputValue" --output text --region ap-southeast-2)
+aws s3 cp examples/sample_upload.csv "s3://$bucket/uploads/sample_upload.csv" --profile sme-agent
+aws s3 cp "s3://$bucket/results/sample_upload.csv.json" - --profile sme-agent
+```
 
 ## Testing and deployment
 
@@ -70,14 +95,17 @@ The function URL and resource names are generated, and they change if the stack 
 | DynamoDB client created during Lambda init | Moves slow setup out of the first request (see results below). |
 | Alarm on a custom metric | Lambda's built-in `Errors` metric ignores handled errors that return HTTP 4xx/5xx. The handler logs one marker line per failure and a metric filter counts them. |
 | Infrastructure as code | The stack can be rebuilt or deleted with one command, and a change shows up as a reviewable diff before it is applied. |
+| Event-driven uploads | S3 starts the processor only for `uploads/*.csv`. The report is written under `results/`, so it cannot trigger another run. |
+| Bucket named with `!Sub`, not `!Ref` | The function's permissions mention the bucket by name, which avoids a circular dependency between bucket, function and role. |
 
 ## Identities and least privilege
 
 | Identity | May do | Cannot do |
 |---|---|---|
 | `sme-advisor-admin` (IAM user) | Bootstrap and administer the account | Should not run the app |
-| `sme-agent` (IAM user) | Call Bedrock, invoke the one function URL, read and write `uploads/*` in the bucket | Anything else (verified: unrelated S3 actions are denied) |
-| Lambda execution role (created by the stack) | Write logs, `dynamodb:Query` on its one table | Scan, write, other tables |
+| `sme-agent` (IAM user) | Call Bedrock, invoke the one function URL, upload to `uploads/` and read `results/` in the uploads bucket | Anything else (verified: reading `uploads/` and listing the bucket are denied) |
+| Query function role (created by the stack) | Write logs, `dynamodb:Query` on its one table | Scan, write, other tables |
+| Upload processor role (created by the stack) | Read `uploads/*`, write `results/*`, write items to the one table | Other prefixes, deleting, other tables |
 
 ## Measured results (Lambda memory tuning)
 
@@ -112,8 +140,9 @@ app/              tariff engine, forecast, carbon, rules, FastAPI + Postgres (lo
 config/           versioned tariff and emission-factor files, with sources
 template.yaml     the deployed backend (SAM / CloudFormation)
 infra/            docker-compose.yml (local only), github-oidc.yaml (for standard accounts, see above)
-lambda_tariff/    Lambda handler and sample events
+lambda_tariff/    query handler, upload processor (ingest.py), sample events
 scripts/          build_lambda.py, dynamo_demo.py, call_url.py
+examples/         sample upload CSV
 agent/            Bedrock agent and tools
 glass_app.py      Streamlit UI
 .github/          CI and deploy workflow
@@ -129,10 +158,10 @@ docs/sources/     the official PDFs the numbers come from
 - **Emission factor:** the source report states two different 2022 values (0.4173 and 0.4062 kg CO₂/kWh); 0.4173 is used pending verification.
 - **Forecast** is a simple trend line, not a seasonal model.
 - **The UI runs only on a laptop.** Hosting it needs a login layer, because a browser cannot safely sign AWS requests.
-- **The S3 bucket is created by hand** and is not yet in the template, and nothing reads from it yet.
+- **One bucket is still hand-made:** the one SAM uses for deploy artifacts.
 - **Decider 2B guardrail** (checking that tool arguments came from the user) is written and tested against a mock, but not yet run end to end.
 - **Deployments are manual.** A Free-plan account cannot create the OIDC provider that keyless GitHub deploys need (see above).
-- **Next:** an upload pipeline from S3 to DynamoDB, validating against real bills, a seasonal forecast, and the guardrail running with the agent.
+- **Next:** an upload tab in the UI, validating against real bills, a seasonal forecast, and the guardrail running with the agent.
 
 ## Cost
 
