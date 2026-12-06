@@ -1,29 +1,54 @@
 <!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SME Energy Advisor</title>
 <style>
-  :root { color-scheme: dark; }
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font-family: system-ui, "Segoe UI", sans-serif; color: #eef4fb;
-    background: radial-gradient(60rem 40rem at 6% 4%, rgba(38,148,168,.55), transparent 60%),
-                radial-gradient(50rem 38rem at 96% 10%, rgba(90,82,214,.45), transparent 62%),
-                radial-gradient(55rem 40rem at 70% 108%, rgba(242,179,107,.30), transparent 60%), #06142a; }
-  main { max-width: 34rem; margin: 1.5rem; padding: 2rem; border-radius: 22px; background: rgba(255,255,255,.12);
-    border: 1px solid rgba(255,255,255,.24); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
-    box-shadow: 0 18px 50px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.22); }
-  h1 { margin: 0 0 .5rem; font-size: 2.4rem; line-height: 1.05; letter-spacing: -.02em; }
-  p { margin: .4rem 0; color: #a9bdd3; line-height: 1.5; }
-  .tag { display: inline-block; margin-top: 1rem; padding: .25rem .7rem; border-radius: 99px; color: #f2b36b; border: 1px solid #f2b36b; font-size: .85rem; }
-</style>
-</head>
-<body>
-<main>
-  <h1>Is your electricity bill right?</h1>
-  <p>SME Energy Advisor checks Sri Lankan business bills against the official tariff.</p>
-  <p>This page is served from a private S3 bucket through CloudFront on AWS. The bill checker is coming next.</p>
-  <span class="tag">Demo data is synthetic</span>
-</main>
-</body>
-</html>
+:root{color-scheme:dark;--ink:#eef4fb;--mute:#a9bdd3;--amber:#f2b36b;--mint:#7fe0c3}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;font-family:system-ui,"Segoe UI",sans-serif;color:var(--ink);background:radial-gradient(60rem 40rem at 6% 4%,rgba(38,148,168,.55),transparent 60%),radial-gradient(50rem 38rem at 96% 10%,rgba(90,82,214,.45),transparent 62%),radial-gradient(55rem 40rem at 70% 108%,rgba(242,179,107,.3),transparent 60%),#06142a;background-attachment:fixed}
+header,section{max-width:60rem;margin:0 auto;padding:1rem 1.2rem}
+h1{font-size:clamp(2rem,6vw,3rem);line-height:1.05;letter-spacing:-.02em;margin:1.5rem 0 .4rem}
+p,label,small{color:var(--mute)}
+.card{margin:1rem auto;padding:1.4rem;border-radius:22px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.24);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);box-shadow:0 18px 50px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.22)}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.8rem}
+label{display:block;font-size:.9rem}
+input,select,button{width:100%;margin-top:.3rem;padding:.65rem .8rem;border-radius:12px;border:1px solid rgba(255,255,255,.24);background:rgba(255,255,255,.08);color:var(--ink);font:inherit}
+button{cursor:pointer;background:rgba(242,179,107,.25);border-color:var(--amber)}
+.big{font-size:clamp(2.6rem,9vw,4rem);font-weight:700;letter-spacing:-.03em;color:var(--mint);line-height:1}.big.warn{color:var(--amber)}
+.tip{border-left:3px solid var(--amber);padding:.1rem 0 .1rem .8rem;margin:.8rem 0}
+table{width:100%;border-collapse:collapse;margin-top:.8rem;font-size:.92rem}th,td{text-align:right;padding:.4rem .3rem;border-bottom:1px solid rgba(255,255,255,.14)}th:first-child,td:first-child{text-align:left}
+.tag{display:inline-block;padding:.2rem .7rem;border-radius:99px;color:var(--amber);border:1px solid var(--amber);font-size:.85rem}
+</style></head><body>
+<header><h1>Is your electricity bill right?</h1><p>Check a Sri Lankan business bill against the official tariff (effective 11 May 2026, low-voltage supply).</p></header>
+<section class="card"><h2>Bill checker</h2>
+<div class="row">
+<label>Business type<select id="cat"><option value="general_purpose">General purpose</option><option value="industrial">Industrial</option><option value="hotel">Hotel</option></select></label>
+<label>Units used (kWh)<input id="kwh" type="number" min="0" value="190"></label>
+<label>Amount charged (LKR)<input id="paid" type="number" min="0" value="9000"></label></div>
+<div id="out" style="margin-top:1rem"></div></section>
+<section class="card"><h2>Stored bills</h2><p>Saved bills for sample businesses, shown for demonstration. View only.</p><span class="tag">Sample data, not real customers</span>
+<div class="row"><label>Business<select id="biz"><option value="sunrise-bakery">Sunrise Bakery</option><option value="colombo-print-shop">Colombo Print Shop</option><option value="galle-fashion-store">Galle Fashion Store</option><option value="kandy-textiles">Kandy Textile Works</option><option value="galle-auto-repair">Galle Auto Repair</option><option value="lakeview-guesthouse">Lakeview Guesthouse</option></select></label>
+<label>&nbsp;<button id="load">Load bills</button></label></div><div id="data"></div></section>
+<section><small>Calculations use the official PUCSL tariff effective 11 May 2026 (low-voltage supply). The sample bills are invented for demonstration.</small></section>
+<script>
+const TARIFF={general_purpose:{t:180,low:[27,500],high:[36,1600]},industrial:{t:300,low:[9,300],high:[18,800]},hotel:{t:300,low:[9,300],high:[18,800]}};
+const EF=0.4173; // kg CO2 per kWh, Sri Lanka grid average
+const fmt=n=>Math.round(n).toLocaleString("en-US");
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function calcBill(cat,kwh){const c=TARIFF[cat],band=kwh<=c.t?"low":"high",[rate,fixed]=c[band];return{band,total:kwh*rate+fixed}}
+function tip(cat,kwh){const c=TARIFF[cat],margin=kwh-c.t;if(!(margin>0&&margin<=Math.max(c.t*0.1,10)))return null;
+ const saving=calcBill(cat,kwh).total-(c.t*c.low[0]+c.low[1]);return{margin,saving}}
+if(typeof document!=="undefined"){
+ const $=id=>document.getElementById(id);
+ function check(){const cat=$("cat").value,kwh=Math.max(0,+$("kwh").value||0),paid=+$("paid").value||0,r=calcBill(cat,kwh),d=paid-r.total,t=tip(cat,kwh);
+  const verdict=Math.abs(d)<=1?"Your bill matches the tariff.":d>0?`You were charged LKR ${fmt(d)} more than the tariff says.`:`You were charged LKR ${fmt(-d)} less than the tariff says.`;
+  $("out").innerHTML=`<div class="big ${d>1?"warn":""}">LKR ${fmt(r.total)}</div><p>${verdict}</p><p>Rate band: ${r.band==="high"?"higher":"lower"} &middot; Carbon: ${fmt(kwh*EF)} kg CO&#8322;</p>`+
+   (t?`<div class="tip"><b>Close to the next tariff band</b><br>${fmt(kwh)} kWh is ${fmt(t.margin)} kWh over the ${TARIFF[cat].t} kWh threshold. Cutting that could save about LKR ${fmt(t.saving)} this month, because the whole bill drops to the lower rate.</div>`:"")}
+ ["cat","kwh","paid"].forEach(id=>$(id).addEventListener("input",check));check();
+ $("load").addEventListener("click",async()=>{const box=$("data");box.textContent="Loading...";
+  try{const res=await fetch("/api/summary?business="+encodeURIComponent($("biz").value));const j=await res.json();
+   if(!res.ok){box.textContent="Could not load: "+(j.error||res.status);return}
+   const rows=j.bills.map(b=>`<tr><td>${esc(b.month)}</td><td>${fmt(b.kwh)}</td><td>${fmt(b.our_calc_lkr)}</td><td>${fmt(b.charged_lkr)}</td><td>${fmt(b.difference_lkr)}</td></tr>`).join("");
+   const flags=j.possible_overcharges.map(m=>`<div class="tip"><b>${esc(m)}: charged more than the tariff</b></div>`).join("");
+   box.innerHTML=`<table><tr><th>Month</th><th>kWh</th><th>Our calc</th><th>Charged</th><th>Diff</th></tr>${rows}</table>${flags}<p>Forecast next month: <b>${fmt(j.forecast_next_month_kwh)} kWh</b></p><small>${j.bills[0].source==="synthetic"?"Sample data for demonstration":"Source: "+esc(j.bills[0].source)}</small>`}
+  catch(e){box.textContent="Could not reach the data service."}})}
+</script></body></html>
